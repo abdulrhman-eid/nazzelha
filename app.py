@@ -148,6 +148,10 @@ def size_of(fmt):
     return 0
 
 
+def is_h264(f):
+    return str(f.get("vcodec") or "").lower().startswith(("avc", "h264"))
+
+
 def codec_rank(f):
     """iPhone-safe first: h264, then unknown (progressive Facebook streams are usually
     h264), and VP9/AV1 last because iOS will not decode them from a plain file."""
@@ -168,6 +172,9 @@ def quality_of(f):
 def build_presets(info):
     fmts = info.get("formats") or []
     vids = [f for f in fmts if f.get("vcodec") != "none" and quality_of(f)]
+    h264_vids = [f for f in vids if is_h264(f)]
+    if h264_vids:
+        vids = h264_vids          # a stream the phone can decode beats a sharper one it cannot
     auds = [f for f in fmts if f.get("vcodec") == "none" and f.get("acodec") not in (None, "none")]
     best_audio = max(auds, key=lambda f: (f.get("abr") or f.get("tbr") or 0), default=None)
     audio_size = size_of(best_audio) if best_audio else 0
@@ -190,7 +197,7 @@ def build_presets(info):
             total = size_of(f) + audio_size
         else:
             fmt, total = f'{f["format_id"]}/b', size_of(f)
-        needs_fix = codec_rank(f) == 0
+        needs_fix = not is_h264(f)
         presets.append({
             "key": f"q{q}", "label": f"{q}p", "fmt": fmt,
             "sub": "MP4" + (f" · ~{fmt_size(total)}" if total else "")
