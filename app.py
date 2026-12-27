@@ -610,7 +610,14 @@ class Handler(BaseHTTPRequestHandler):
                 out["html_len"] = len(html)
                 out["ids"] = ids[:3]
                 if not ids:
-                    return self._send(200, out)
+                    # the logged-out page is only a shell on some networks; the media
+                    # id can be computed from the shortcode instead
+                    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+                    n = 0
+                    for ch in code:
+                        n = n * 64 + alphabet.index(ch)
+                    ids = [str(n)]
+                    out["id_from_shortcode"] = True
                 mid = ids[0]
                 api = "https://i.instagram.com/api/v1/media/%s/info/" % mid
                 hdr = {
