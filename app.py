@@ -638,15 +638,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {"error": why})
             if preset not in ("audio", "best", "mux") and not re.fullmatch(r"q\d{3,4}", preset):
                 return self._send(400, {"error": "جودة غير معروفة"})
-            fmt = body.get("fmt")
+            # Instagram rotates its format ids on every request, so an id handed out by
+            # /api/info is already stale when the download runs. Always re-extract here
+            # and resolve the preset against the fresh list; the client's fmt is a last resort.
+            fmt = None
+            try:
+                for cand in build_presets(ytdlp_info(url)):
+                    if cand["key"] == preset:
+                        fmt = cand["fmt"]
+                        break
+            except Exception:  # noqa: BLE001
+                fmt = None
             if not fmt:
-                try:
-                    for cand in build_presets(ytdlp_info(url)):
-                        if cand["key"] == preset:
-                            fmt = cand["fmt"]
-                            break
-                except Exception:  # noqa: BLE001
-                    fmt = None
+                fmt = body.get("fmt")
             job_id = start_job(url, clean_format(fmt, preset), preset,
                                body.get("title") or "video")
             return self._send(200, {"id": job_id})
