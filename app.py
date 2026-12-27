@@ -179,6 +179,12 @@ def size_of(fmt):
     return 0
 
 
+def real_size(f):
+    """Only a size yt-dlp actually reported. An estimate from bitrate read about
+    twice the real file, and a wrong number next to a download is worse than none."""
+    return int(f.get("filesize") or f.get("filesize_approx") or 0)
+
+
 def is_h264(f):
     return str(f.get("vcodec") or "").lower().startswith(("avc", "h264"))
 
@@ -211,7 +217,7 @@ def build_presets(info):
     auds = [f for f in fmts if f.get("vcodec") in (None, "none")
             and str(f.get("acodec")) != "none" and not f.get("height")]
     best_audio = max(auds, key=lambda f: (f.get("abr") or f.get("tbr") or 0), default=None)
-    audio_size = size_of(best_audio) if best_audio else 0
+    audio_size = real_size(best_audio) if best_audio else 0
 
     # one stream per quality, preferring mp4 and the highest bitrate
     by_q = {}
@@ -239,16 +245,15 @@ def build_presets(info):
         # bare video stream before the combined fallback keeps the choice honest.
         fmt = f'{sel}+ba/{sel}/b'
         if f.get("acodec") not in (None, "none"):      # already has sound
-            total = size_of(f)
+            total = real_size(f)
         elif best_audio:
-            total = size_of(f) + audio_size
+            total = real_size(f) + audio_size
         else:
-            total = size_of(f)
+            total = real_size(f)
         needs_fix = not is_h264(f)
         presets.append({
             "key": f"q{q}", "label": f"{q}p", "fmt": fmt,
-            "sub": "MP4" + (f" · ~{fmt_size(total)}" if total else "")
-                   + (" · هيتحوّل لـ H.264" if needs_fix else ""),
+            "sub": "MP4" + (f" · ~{fmt_size(total)}" if total else ""),
             "tag": "الأعلى" if i == 0 else "",
         })
 
