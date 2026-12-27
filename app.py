@@ -265,7 +265,7 @@ def probe_vtag(path):
         return ""
 
 
-IOS_SAFE = {"h264", "hevc", "avc1"}
+IOS_SAFE = {"h264", "avc1"}  # HEVC plays as audio-only in many Android browsers: convert it
 
 
 def remux_hvc1(src, dst):
@@ -412,16 +412,6 @@ def run_job(job_id, url, fmt, preset, title):
 
         if preset != "audio":
             codec = probe_vcodec(out)
-            if codec == "hevc" and probe_vtag(out) not in ("hvc1", ""):
-                job.update(stage="بيظبط الملف عشان يشتغل على الآيفون", percent=99)
-                fixed = os.path.join(job_dir, "ios_" + os.path.splitext(os.path.basename(out))[0] + ".mp4")
-                if remux_hvc1(out, fixed):
-                    try:
-                        os.remove(out)
-                    except OSError:
-                        pass
-                    out = fixed
-                codec = probe_vcodec(out)
             if codec and codec not in IOS_SAFE:
                 job.update(stage="بنحوّل الفيديو عشان يشتغل على الآيفون", percent=99)
                 fixed = os.path.join(job_dir, "ios_" + os.path.splitext(os.path.basename(out))[0] + ".mp4")
