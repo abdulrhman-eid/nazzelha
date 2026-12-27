@@ -199,16 +199,20 @@ def build_presets(info):
         # starts and yt-dlp silently falls back to the best single stream.
         w, h = f.get("width") or 0, f.get("height") or 0
         if w and h:
-            sel = f'bv*[width<={w}][height<={h}]+ba/b'
+            sel = f'bv*[width<={w}][height<={h}]'
         else:
-            sel = f'bv*[height<={h}]+ba/b' if h else 'bv*+ba/b'
+            sel = f'bv*[height<={h}]' if h else 'bv*'
+        # Order matters: when the platform serves no audio track, "{sel}+ba" matches
+        # nothing and yt-dlp used to fall through to plain "b" - the best single
+        # stream - which silently ignored the quality the user picked. Asking for the
+        # bare video stream before the combined fallback keeps the choice honest.
+        fmt = f'{sel}+ba/{sel}/b'
         if f.get("acodec") not in (None, "none"):      # already has sound
-            fmt, total = sel, size_of(f)
+            total = size_of(f)
         elif best_audio:
-            fmt = sel
             total = size_of(f) + audio_size
         else:
-            fmt, total = sel, size_of(f)
+            total = size_of(f)
         needs_fix = not is_h264(f)
         presets.append({
             "key": f"q{q}", "label": f"{q}p", "fmt": fmt,
