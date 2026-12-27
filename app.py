@@ -334,15 +334,25 @@ def has_audio(path):
         return False
 
 
+def probe_bitrate(path):
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=bit_rate",
+             "-of", "default=nw=1:nk=1", path], capture_output=True, text=True, timeout=60)
+        return int(float(out.stdout.strip() or 0))
+    except Exception:
+        return 0
+
+
 def transcode_for_ios(src, dst):
-    """VP9/AV1 in an MP4 looks like a file with sound and no picture on an iPhone.
-    Re-encode the video to H.264 and keep the audio track as it is - losing it was a
-    worse bug than the one we were fixing."""
-    cmd = [
-        "ffmpeg", "-y", "-i", src,
-        "-vf", "scale=-2:'min(720,ih)'",
-        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "26",
-    ]
+    """Opt-in only. Re-encode the picture to H.264 at the source's own resolution and
+    under its own bitrate, so the result plays everywhere without getting bigger than
+    what came in. Audio is copied, never re-encoded."""
+    br = probe_bitrate(src)
+    cmd = ["ffmpeg", "-y", "-i", src, "-c:v", "libx264", "-preset", "veryfast", "-crf", "23"]
+    if br:
+        cap = int(br * 0.9)
+        cmd += ["-maxrate", str(cap), "-bufsize", str(cap * 2)]
     cmd += ["-c:a", "copy"] if has_audio(src) else ["-an"]
     cmd += ["-movflags", "+faststart", dst]
     p = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
@@ -373,7 +383,7 @@ def clean_format(fmt, key):
 
 
 # ---------------------------------------------------------------- jobs
-def start_job(url, fmt, preset, title):
+def start_job(url, fmt, preset, title, convert=False):
     job_id = uuid.uuid4().hex[:12]
     job_dir = os.path.join(DL_DIR, job_id)
     os.makedirs(job_dir, exist_ok=True)
@@ -382,9 +392,9 @@ def start_job(url, fmt, preset, title):
             "id": job_id, "status": "queued", "percent": 0, "speed": "", "eta": "",
             "stage": "في الطابور", "file": None, "filename": None, "size": 0,
             "error": None, "raw": None, "created": time.time(), "dir": job_dir,
-            "fmt": fmt, "probe": None,
+            "fmt": fmt, "probe": None, "convert": convert,
         }
-    t = threading.Thread(target=run_job, args=(job_id, url, fmt, preset, title), daemon=True)
+    t = threading.Thread(target=run_job, args=(job_id, url, fmt, preset, title, convert), daemon=True)
     t.start()
     return job_id
 
@@ -392,7 +402,7 @@ def start_job(url, fmt, preset, title):
 PROGRESS_RE = re.compile(r"\[download\]\s+([\d.]+)%\s+of\s+~?\s*([\d.]+\s*\w+)\s+at\s+(\S+)\s+ETA\s+(\S+)")
 
 
-def run_job(job_id, url, fmt, preset, title):
+def run_job(job_id, url, fmt, preset, title, convert=False):
     job = JOBS[job_id]
     job_dir = job["dir"]
     acquired = SLOTS.acquire(timeout=120)
@@ -441,19 +451,24 @@ def run_job(job_id, url, fmt, preset, title):
             return
         out = max(files, key=os.path.getsize)
 
-        if preset != "audio":
+        # The file is delivered as it arrived: streams are copied, never re-encoded.
+        # Converting is an explicit choice the user makes when a file will not play.
+        if preset != "audio" and convert:
             codec = probe_vcodec(out)
             if codec and codec not in IOS_SAFE:
-                job.update(stage="بنحوّل الفيديو عشان يشتغل على الآيفون", percent=99)
-                fixed = os.path.join(job_dir, "ios_" + os.path.splitext(os.path.basename(out))[0] + ".mp4")
-                if transcode_for_ios(out, fixed):
+                job.update(stage="بنحوّل الفيديو عشان يشتغل على أي موبايل", percent=99)
+                fixed = os.path.join(job_dir, "h264_" + os.path.splitext(os.path.basename(out))[0] + ".mp4")
+                before = os.path.getsize(out)
+                if transcode_for_ios(out, fixed) and os.path.getsize(fixed) < before:
                     try:
                         os.remove(out)
                     except OSError:
                         pass
                     out = fixed
                 else:
-                    job.update(stage="التحويل فشل، بسلّم الملف زي ما هو")
+                    if os.path.exists(fixed):
+                        os.remove(fixed)
+                    job.update(stage="الملف زي ما هو")
 
         job["probe"] = probe_summary(out)
         job.update(status="done", percent=100, stage="خلص",
@@ -720,7 +735,7 @@ class Handler(BaseHTTPRequestHandler):
             if not fmt:
                 fmt = body.get("fmt")
             job_id = start_job(url, clean_format(fmt, preset), preset,
-                               body.get("title") or "video")
+                               body.get("title") or "video", bool(body.get("convert")))
             return self._send(200, {"id": job_id})
 
         return self._send(404, {"error": "not found"})

@@ -131,6 +131,8 @@
     transition:.25s; pointer-events:none; z-index:9; max-width:86vw; text-align:center}
   .toast.show{opacity:1; transform:translate(-50%,0)}
   footer{text-align:center; font-size:11.5px; color:#A6ADBC; margin-top:14px}
+.conv{display:flex;gap:8px;align-items:center;font-size:13px;color:#5A6072;margin:10px 2px 14px;cursor:pointer}
+.conv input{width:16px;height:16px;accent-color:#3B5BFF;cursor:pointer}
 </style>
 </head>
 <body>
@@ -257,7 +259,7 @@ const el = {
   retry: $('#retryBtn'), platforms: $('#platforms'), toast: $('#toast'),
   wake: $('#wake'), wakeMsg: $('#wakeMsg'),
 };
-let state = { url: '', preset: null, fmt: null, title: '', poll: null, job: null };
+let state = { url: '', preset: null, fmt: null, title: '', poll: null, job: null, convert: false };
 let ready = false;
 const CARDS = () => [el.result, el.quality, el.progress, el.done, el.error];
 
@@ -375,6 +377,12 @@ function renderResult(d){
     if(i === 0){ state.preset = p.key; state.fmt = p.fmt; }
   });
 
+  const opt = document.createElement('label');
+  opt.className = 'conv';
+  opt.innerHTML = `<input type="checkbox" id="convBox"> <span>الملف مش شغال على موبايلي — حوّله لـ H.264</span>`;
+  opt.querySelector('#convBox').addEventListener('change', e => { state.convert = e.target.checked; });
+  el.quality.appendChild(opt);
+
   const b = document.createElement('button');
   b.className = 'btn btn-primary'; b.id = 'dlBtn'; b.textContent = 'حمّل الفيديو';
   b.addEventListener('click', doDownload);
@@ -392,7 +400,7 @@ async function doDownload(){
   show(el.progress);
   try{
     const r = await fetch('/api/download', {method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({url: state.url, preset: state.preset, fmt: state.fmt, title: state.title})});
+      body: JSON.stringify({url: state.url, preset: state.preset, fmt: state.fmt, title: state.title, convert: state.convert})});
     const d = await r.json();
     if(!r.ok || d.error) return showError(d.error || 'مش قادر أبدأ التحميل', d.raw);
     state.job = d.id;
@@ -453,7 +461,7 @@ function showError(msg, raw){
 
 el.retry.addEventListener('click', () => { if(state.url) doFetch(); });
 el.again.addEventListener('click', () => {
-  state = {url:'', preset:null, fmt:null, title:'', poll:null, job:null};
+  state = {url:'', preset:null, fmt:null, title:'', poll:null, job:null, convert:false};
   el.url.value = ''; expand(); syncInput(); show(); el.url.focus();
 });
 
