@@ -267,6 +267,23 @@ def remux_hvc1(src, dst):
     return p.returncode == 0 and os.path.exists(dst) and os.path.getsize(dst) > 0
 
 
+def probe_summary(path):
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries",
+             "stream=codec_type,codec_name,width,height:format=duration",
+             "-of", "json", path], capture_output=True, text=True, timeout=60)
+        d = json.loads(out.stdout or "{}")
+        return {
+            "streams": [f'{x.get("codec_type")}:{x.get("codec_name")}'
+                        + (f' {x.get("width")}x{x.get("height")}' if x.get("width") else "")
+                        for x in d.get("streams", [])],
+            "duration": d.get("format", {}).get("duration"),
+        }
+    except Exception:
+        return None
+
+
 def has_audio(path):
     try:
         out = subprocess.run(
@@ -326,6 +343,7 @@ def start_job(url, fmt, preset, title):
             "id": job_id, "status": "queued", "percent": 0, "speed": "", "eta": "",
             "stage": "في الطابور", "file": None, "filename": None, "size": 0,
             "error": None, "raw": None, "created": time.time(), "dir": job_dir,
+            "fmt": fmt, "probe": None,
         }
     t = threading.Thread(target=run_job, args=(job_id, url, fmt, preset, title), daemon=True)
     t.start()
@@ -408,6 +426,7 @@ def run_job(job_id, url, fmt, preset, title):
                 else:
                     job.update(stage="التحويل فشل، بسلّم الملف زي ما هو")
 
+        job["probe"] = probe_summary(out)
         job.update(status="done", percent=100, stage="خلص",
                    file=out, filename=os.path.basename(out),
                    size=os.path.getsize(out), speed="", eta="")
@@ -420,8 +439,8 @@ def run_job(job_id, url, fmt, preset, title):
 
 
 def public_job(job):
-    return {k: job[k] for k in ("id", "status", "percent", "speed", "eta", "stage",
-                                "filename", "size", "error", "raw")}
+    return {k: job.get(k) for k in ("id", "status", "percent", "speed", "eta", "stage",
+                                    "filename", "size", "error", "raw", "fmt", "probe")}
 
 
 def cleanup_loop():
@@ -493,6 +512,28 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/", "/index.html"):
             with open(os.path.join(BASE, "index.html"), "rb") as f:
                 return self._send(200, f.read(), "text/html; charset=utf-8")
+        if path == "/api/diag":
+            qs = parse_qs(urlparse(self.path).query)
+            q = qs.get("url", [""])[0]
+            fmt = qs.get("fmt", ["bv*+ba/b"])[0]
+            ok, why = host_ok(q)
+            if not ok:
+                return self._send(400, {"error": why})
+            out = {"fmt": fmt}
+            p1 = run(["yt-dlp", "-F", "--no-playlist", *cookie_args(), "--", q], timeout=150)
+            out["list_rc"] = p1.returncode
+            out["list"] = (p1.stdout or "")[-4000:]
+            tmp = os.path.join(DL_DIR, "diag_" + uuid.uuid4().hex[:8] + ".mp4")
+            p2 = run(["yt-dlp", "-f", clean_format(fmt, "best"), "--merge-output-format", "mp4",
+                      "--no-playlist", "--no-mtime", "-o", tmp, *cookie_args(), "--", q], timeout=420)
+            out["dl_rc"] = p2.returncode
+            out["dl_out"] = ((p2.stdout or "")[-800:] + "\n" + (p2.stderr or "")[-1200:])
+            if os.path.exists(tmp):
+                out["size"] = os.path.getsize(tmp)
+                out["probe"] = probe_summary(tmp)
+                os.remove(tmp)
+            return self._send(200, out)
+
         if path == "/api/formats":
             q = parse_qs(urlparse(self.path).query).get("url", [""])[0]
             ok, why = host_ok(q)
@@ -597,7 +638,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {"error": why})
             if preset not in ("audio", "best", "mux") and not re.fullmatch(r"q\d{3,4}", preset):
                 return self._send(400, {"error": "جودة غير معروفة"})
-            job_id = start_job(url, clean_format(body.get("fmt"), preset), preset,
+            fmt = body.get("fmt")
+            if not fmt:
+                try:
+                    for cand in build_presets(ytdlp_info(url)):
+                        if cand["key"] == preset:
+                            fmt = cand["fmt"]
+                            break
+                except Exception:  # noqa: BLE001
+                    fmt = None
+            job_id = start_job(url, clean_format(fmt, preset), preset,
                                body.get("title") or "video")
             return self._send(200, {"id": job_id})
 
