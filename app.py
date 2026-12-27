@@ -114,6 +114,9 @@ def human_error(raw):
     return "حصلت مشكلة وأنا بجيب الفيديو. جرّب تاني أو جرّب لينك تاني."
 
 
+BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+
 ANDROID_UA = ("Instagram 275.0.0.27.98 Android (33/13; 420dpi; 1080x2400; samsung; "
               "SM-S911B; dm3q; qcom; en_US; 458229237)")
 
@@ -569,6 +572,34 @@ class Handler(BaseHTTPRequestHandler):
                 out["size"] = os.path.getsize(tmp)
                 out["probe"] = probe_summary(tmp)
                 os.remove(tmp)
+            return self._send(200, out)
+
+        if path == "/api/embed":
+            qs = parse_qs(urlparse(self.path).query)
+            q = qs.get("url", [""])[0]
+            m = re.search(r"/(reel|p|tv)/([A-Za-z0-9_-]+)", q)
+            if not m:
+                return self._send(400, {"error": "no shortcode"})
+            em = "https://www.instagram.com/%s/%s/embed/captioned/" % (m.group(1), m.group(2))
+            out = {"embed_url": em}
+            try:
+                req = urllib.request.Request(em, headers={"User-Agent": BROWSER_UA})
+                html = urllib.request.urlopen(req, timeout=30).read().decode("utf-8", "ignore")
+                out["html_len"] = len(html)
+                vids = re.findall(r'"video_url":"(.*?)"', html)
+                out["video_urls"] = len(vids)
+                if vids:
+                    vu = vids[0].encode().decode("unicode_escape")
+                    out["first"] = vu[:100]
+                    tmp = os.path.join(DL_DIR, "emb_" + uuid.uuid4().hex[:8] + ".mp4")
+                    req2 = urllib.request.Request(vu, headers={"User-Agent": BROWSER_UA})
+                    with urllib.request.urlopen(req2, timeout=90) as r, open(tmp, "wb") as fh:
+                        shutil.copyfileobj(r, fh)
+                    out["size"] = os.path.getsize(tmp)
+                    out["probe"] = probe_summary(tmp)
+                    os.remove(tmp)
+            except Exception as e:  # noqa: BLE001
+                out["error"] = str(e)[:300]
             return self._send(200, out)
 
         if path == "/api/formats":
