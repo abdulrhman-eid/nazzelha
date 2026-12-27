@@ -175,7 +175,10 @@ def build_presets(info):
     h264_vids = [f for f in vids if is_h264(f)]
     if h264_vids:
         vids = h264_vids          # a stream the phone can decode beats a sharper one it cannot
-    auds = [f for f in fmts if f.get("vcodec") == "none" and f.get("acodec") not in (None, "none")]
+    # an audio-only stream can report its codec as unknown (X's HLS audio does), so
+    # only exclude the ones explicitly marked as carrying no audio
+    auds = [f for f in fmts if f.get("vcodec") in (None, "none")
+            and str(f.get("acodec")) != "none" and not f.get("height")]
     best_audio = max(auds, key=lambda f: (f.get("abr") or f.get("tbr") or 0), default=None)
     audio_size = size_of(best_audio) if best_audio else 0
 
