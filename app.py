@@ -10,6 +10,7 @@ Env:
     KEEP_MINUTES=60  how long downloaded files are kept before cleanup
 """
 import hashlib
+import http.cookiejar
 import json
 import os
 import re
@@ -19,7 +20,8 @@ import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs, quote
+import urllib.request
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 DL_DIR = os.environ.get("DOWNLOAD_DIR") or os.path.join(BASE, "downloads")
@@ -110,6 +112,32 @@ def human_error(raw):
         if re.search(pattern, low):
             return msg
     return "حصلت مشكلة وأنا بجيب الفيديو. جرّب تاني أو جرّب لينك تاني."
+
+
+ANDROID_UA = ("Instagram 275.0.0.27.98 Android (33/13; 420dpi; 1080x2400; samsung; "
+              "SM-S911B; dm3q; qcom; en_US; 458229237)")
+
+
+def guest_cookies(path):
+    """Cookies Instagram hands any anonymous visitor (csrftoken, mid, datr).
+
+    Not a login: the same cookies a browser with no account would get. Some media
+    is served a fuller format list to a session that carries them.
+    """
+    cj = http.cookiejar.CookieJar()
+    op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+    req = urllib.request.Request("https://www.instagram.com/",
+                                 headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
+    op.open(req, timeout=25)
+    rows = ["# Netscape HTTP Cookie File"]
+    for c in cj:
+        rows.append("\t".join([
+            c.domain, "TRUE" if c.domain.startswith(".") else "FALSE", c.path,
+            "TRUE" if c.secure else "FALSE", str(int(c.expires or 0)), c.name, c.value,
+        ]))
+    with open(path, "w") as fh:
+        fh.write("\n".join(rows) + "\n")
+    return len(rows) - 1
 
 
 def cookie_args():
@@ -517,13 +545,24 @@ class Handler(BaseHTTPRequestHandler):
             ok, why = host_ok(q)
             if not ok:
                 return self._send(400, {"error": why})
-            out = {"fmt": fmt}
-            p1 = run(["yt-dlp", "-F", "--no-playlist", *cookie_args(), "--", q], timeout=150)
+            mode = qs.get("mode", [""])[0]
+            extra = []
+            out = {"fmt": fmt, "mode": mode}
+            if "guest" in mode:
+                try:
+                    cf = os.path.join(DL_DIR, "ig_guest.txt")
+                    out["guest_cookies"] = guest_cookies(cf)
+                    extra += ["--cookies", cf]
+                except Exception as e:  # noqa: BLE001
+                    out["guest_err"] = str(e)
+            if "android" in mode:
+                extra += ["--user-agent", ANDROID_UA]
+            p1 = run(["yt-dlp", "-F", "--no-playlist", *cookie_args(), *extra, "--", q], timeout=150)
             out["list_rc"] = p1.returncode
             out["list"] = (p1.stdout or "")[-4000:]
             tmp = os.path.join(DL_DIR, "diag_" + uuid.uuid4().hex[:8] + ".mp4")
             p2 = run(["yt-dlp", "-f", clean_format(fmt, "best"), "--merge-output-format", "mp4",
-                      "--no-playlist", "--no-mtime", "-o", tmp, *cookie_args(), "--", q], timeout=420)
+                      "--no-playlist", "--no-mtime", "-o", tmp, *cookie_args(), *extra, "--", q], timeout=420)
             out["dl_rc"] = p2.returncode
             out["dl_out"] = ((p2.stdout or "")[-800:] + "\n" + (p2.stderr or "")[-1200:])
             if os.path.exists(tmp):
