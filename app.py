@@ -194,17 +194,21 @@ def build_presets(info):
     presets = []
     for i, q in enumerate(sorted(by_q, reverse=True)[:5]):
         f = by_q[q][1]
+        # Select by size, never by format id: Instagram hands out new signed ids on
+        # every request, so an id from the info call is already dead when the download
+        # starts and yt-dlp silently falls back to the best single stream.
+        w, h = f.get("width") or 0, f.get("height") or 0
+        if w and h:
+            sel = f'bv*[width<={w}][height<={h}]+ba/b'
+        else:
+            sel = f'bv*[height<={h}]+ba/b' if h else 'bv*+ba/b'
         if f.get("acodec") not in (None, "none"):      # already has sound
-            fmt, total = f["format_id"], size_of(f)
+            fmt, total = sel, size_of(f)
         elif best_audio:
-            # "ba" lets yt-dlp find whatever audio the platform serves at that moment
-            # (Instagram lists it only sometimes); "b" is the fallback that still has sound
-            fmt = f'{f["format_id"]}+ba/b'
+            fmt = sel
             total = size_of(f) + audio_size
         else:
-            # no audio stream was listed: still ask for audio at run time, and let "b"
-            # (the platform's combined stream, which has sound) be the fallback
-            fmt, total = f'{f["format_id"]}+ba/b', size_of(f)
+            fmt, total = sel, size_of(f)
         needs_fix = not is_h264(f)
         presets.append({
             "key": f"q{q}", "label": f"{q}p", "fmt": fmt,
