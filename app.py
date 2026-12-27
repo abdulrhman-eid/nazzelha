@@ -201,7 +201,9 @@ def build_presets(info):
             fmt = f'{f["format_id"]}+ba/b'
             total = size_of(f) + audio_size
         else:
-            fmt, total = f'{f["format_id"]}/b', size_of(f)
+            # no audio stream was listed: still ask for audio at run time, and let "b"
+            # (the platform's combined stream, which has sound) be the fallback
+            fmt, total = f'{f["format_id"]}+ba/b', size_of(f)
         needs_fix = not is_h264(f)
         presets.append({
             "key": f"q{q}", "label": f"{q}p", "fmt": fmt,
