@@ -253,7 +253,9 @@ def build_presets(info):
         needs_fix = not is_h264(f)
         presets.append({
             "key": f"q{q}", "label": f"{q}p", "fmt": fmt,
-            "sub": "MP4" + (f" · ~{fmt_size(total)}" if total else ""),
+            # No size in the label: every number the extractors give for these
+            # platforms has been wrong by up to 2x. The real size shows after download.
+            "sub": "MP4",
             "tag": "الأعلى" if i == 0 else "",
         })
 
