@@ -458,11 +458,12 @@ def run_job(job_id, url, fmt, preset, title, convert=False):
             return
         out = max(files, key=os.path.getsize)
 
-        # The file is delivered as it arrived: streams are copied, never re-encoded.
-        # Converting is an explicit choice the user makes when a file will not play.
-        if preset != "audio" and convert:
+        # H.264 is delivered untouched. Anything else (HEVC, VP9, AV1) is converted
+        # automatically, because a phone shows those as sound with no picture. The
+        # checkbox forces a conversion for a file that is already H.264.
+        if preset != "audio":
             codec = probe_vcodec(out)
-            if codec and codec not in IOS_SAFE:
+            if codec and (convert or codec not in IOS_SAFE):
                 job.update(stage="بنحوّل الفيديو عشان يشتغل على أي موبايل", percent=99)
                 fixed = os.path.join(job_dir, "h264_" + os.path.splitext(os.path.basename(out))[0] + ".mp4")
                 before = os.path.getsize(out)

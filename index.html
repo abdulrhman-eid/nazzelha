@@ -379,7 +379,7 @@ function renderResult(d){
 
   const opt = document.createElement('label');
   opt.className = 'conv';
-  opt.innerHTML = `<input type="checkbox" id="convBox"> <span>الملف مش شغال على موبايلي — حوّله لـ H.264</span>`;
+  opt.innerHTML = `<input type="checkbox" id="convBox"> <span>حوّله لـ H.264 (بيحصل تلقائي لو الملف مش H.264)</span>`;
   opt.querySelector('#convBox').addEventListener('change', e => { state.convert = e.target.checked; });
   el.quality.appendChild(opt);
 
