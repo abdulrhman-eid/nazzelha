@@ -133,6 +133,7 @@
   footer{text-align:center; font-size:11.5px; color:#A6ADBC; margin-top:14px}
 .conv{display:flex;gap:8px;align-items:center;font-size:13px;color:#5A6072;margin:10px 2px 14px;cursor:pointer}
 .conv input{width:16px;height:16px;accent-color:#3B5BFF;cursor:pointer}
+.noaudio{margin:10px 2px 12px;padding:10px 12px;background:#FFF6E5;border:1px solid #F3D9A4;border-radius:12px;font-size:13px;color:#7A5200;line-height:1.5}
 </style>
 </head>
 <body>
@@ -219,6 +220,7 @@
         <p id="doneMeta"></p>
       </div>
     </div>
+    <p id="noAudio" class="noaudio" style="display:none"></p>
     <a class="btn btn-primary" id="saveBtn" href="#" style="text-align:center;text-decoration:none">احفظ الفيديو</a>
     <button class="btn btn-ghost" id="againBtn" style="margin-top:9px">فيديو تاني</button>
   </section>
@@ -444,6 +446,13 @@ function finish(j){
     const s2 = document.createElement('span');
     s2.className = 'fsize'; s2.textContent = sz;
     el.doneMeta.appendChild(s2);
+  }
+  const na = document.getElementById('noAudio');
+  if(j.no_audio){
+    na.style.display = 'block';
+    na.textContent = 'الفيديو نزل من غير صوت: إنستجرام مش بيبعت مسار الصوت للسيرفر للّينك ده. الصورة كاملة والجودة زي ما هي.';
+  } else {
+    na.style.display = 'none';
   }
   el.save.href = '/file/' + j.id;
   el.save.setAttribute('download', j.filename || 'video.mp4');

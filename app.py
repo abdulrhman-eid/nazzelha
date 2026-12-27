@@ -28,6 +28,16 @@ DL_DIR = os.environ.get("DOWNLOAD_DIR") or os.path.join(BASE, "downloads")
 os.makedirs(DL_DIR, exist_ok=True)
 
 PORT = int(os.environ.get("PORT", "8000"))
+BOOT_ID = uuid.uuid4().hex[:8]
+
+# A deploy starts a new container with an empty disk, but clear anything a previous
+# process left behind anyway: no downloaded artifact should outlive a boot.
+try:
+    for _name in os.listdir(DL_DIR):
+        _p = os.path.join(DL_DIR, _name)
+        shutil.rmtree(_p, ignore_errors=True) if os.path.isdir(_p) else os.remove(_p)
+except OSError:
+    pass
 PASSWORD = os.environ.get("PASSWORD", "").strip()
 KEEP_MINUTES = int(os.environ.get("KEEP_MINUTES", "60"))
 COOKIES_FILE = os.environ.get("COOKIES_FILE", "").strip()
@@ -478,6 +488,37 @@ def run_job(job_id, url, fmt, preset, title, convert=False):
                         os.remove(fixed)
                     job.update(stage="الملف زي ما هو")
 
+        # A silent file is never presented as a complete one. If the platform has an
+        # audio track it is not offering us, try once more for that track alone and
+        # mux it in with a stream copy; if that fails too, say so on the result.
+        if preset != "audio" and not has_audio(out):
+            job.update(stage="بنحاول نجيب الصوت لوحده", percent=97)
+            aud_dir = os.path.join(job_dir, "aud")
+            os.makedirs(aud_dir, exist_ok=True)
+            run(["yt-dlp", "-f", "ba", "--no-playlist", "--no-mtime", "--no-warnings",
+                 "-o", os.path.join(aud_dir, "a.%(ext)s"), *cookie_args(), "--", url], timeout=240)
+            got = []
+            for name in sorted(os.listdir(aud_dir)):
+                fp = os.path.join(aud_dir, name)
+                if os.path.isfile(fp) and has_audio(fp):
+                    got.append(fp)
+            merged_ok = False
+            if got:
+                merged = os.path.join(job_dir, "with_audio_" + os.path.splitext(os.path.basename(out))[0] + ".mp4")
+                pm = run(["ffmpeg", "-y", "-i", out, "-i", got[0], "-map", "0:v:0", "-map", "1:a:0",
+                          "-c", "copy", "-movflags", "+faststart", merged], timeout=600)
+                if pm.returncode == 0 and os.path.exists(merged) and has_audio(merged):
+                    try:
+                        os.remove(out)
+                    except OSError:
+                        pass
+                    out = merged
+                    merged_ok = True
+            shutil.rmtree(aud_dir, ignore_errors=True)
+            if not merged_ok:
+                job["no_audio"] = True
+                job.update(stage="نزل من غير صوت")
+
         job["probe"] = probe_summary(out)
         job.update(status="done", percent=100, stage="خلص",
                    file=out, filename=os.path.basename(out),
@@ -492,7 +533,8 @@ def run_job(job_id, url, fmt, preset, title, convert=False):
 
 def public_job(job):
     return {k: job.get(k) for k in ("id", "status", "percent", "speed", "eta", "stage",
-                                    "filename", "size", "error", "raw", "fmt", "probe")}
+                                    "filename", "size", "error", "raw", "fmt", "probe",
+                                    "no_audio")}
 
 
 def cleanup_loop():
@@ -551,7 +593,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?")[0]
         if path == "/health":
-            return self._send(200, {"ok": True})
+            return self._send(200, {"ok": True, "boot": BOOT_ID, "jobs": len(JOBS)})
         if path == "/robots.txt":
             return self._send(200, "User-agent: *\nDisallow: /\n", "text/plain; charset=utf-8")
         if not rate_ok(self.client_ip(), "all"):
@@ -586,15 +628,36 @@ class Handler(BaseHTTPRequestHandler):
             p1 = run(["yt-dlp", "-F", "--no-playlist", *cookie_args(), *extra, "--", q], timeout=150)
             out["list_rc"] = p1.returncode
             out["list"] = (p1.stdout or "")[-4000:]
-            tmp = os.path.join(DL_DIR, "diag_" + uuid.uuid4().hex[:8] + ".mp4")
-            p2 = run(["yt-dlp", "-f", clean_format(fmt, "best"), "--merge-output-format", "mp4",
-                      "--no-playlist", "--no-mtime", "-o", tmp, *cookie_args(), *extra, "--", q], timeout=420)
+            tmpdir = os.path.join(DL_DIR, "diag_" + uuid.uuid4().hex[:8])
+            os.makedirs(tmpdir, exist_ok=True)
+            keep = "keep" in qs.get("keep", [""])[0]
+            dl = ["yt-dlp", "-f", clean_format(fmt, "best"), "--merge-output-format", "mp4",
+                  "--no-playlist", "--no-mtime", "-o", os.path.join(tmpdir, "%(id)s.%(ext)s"),
+                  *cookie_args(), *extra]
+            if keep:
+                dl += ["-k"]          # keep the separate video and audio files it merged
+            p2 = run(dl + ["--", q], timeout=420)
             out["dl_rc"] = p2.returncode
             out["dl_out"] = ((p2.stdout or "")[-800:] + "\n" + (p2.stderr or "")[-1200:])
-            if os.path.exists(tmp):
-                out["size"] = os.path.getsize(tmp)
-                out["probe"] = probe_summary(tmp)
-                os.remove(tmp)
+            out["boot_id"] = BOOT_ID
+            out["files"] = []
+            for name in sorted(os.listdir(tmpdir)):
+                fp = os.path.join(tmpdir, name)
+                if not os.path.isfile(fp):
+                    continue
+                entry = {"name": name, "size": os.path.getsize(fp), "probe": probe_summary(fp)}
+                try:
+                    with open(fp, "rb") as fh:
+                        entry["md5"] = hashlib.md5(fh.read()).hexdigest()
+                except OSError:
+                    pass
+                out["files"].append(entry)
+            biggest = max(out["files"], key=lambda e: e["size"]) if out["files"] else None
+            if biggest:
+                out["size"] = biggest["size"]
+                out["probe"] = biggest["probe"]
+                out["md5"] = biggest.get("md5")
+            shutil.rmtree(tmpdir, ignore_errors=True)
             return self._send(200, out)
 
         if path == "/api/igapi":
