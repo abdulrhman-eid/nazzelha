@@ -196,7 +196,9 @@ def build_presets(info):
         if f.get("acodec") not in (None, "none"):      # already has sound
             fmt, total = f["format_id"], size_of(f)
         elif best_audio:
-            fmt = f'{f["format_id"]}+{best_audio["format_id"]}/{f["format_id"]}/b'
+            # "ba" lets yt-dlp find whatever audio the platform serves at that moment
+            # (Instagram lists it only sometimes); "b" is the fallback that still has sound
+            fmt = f'{f["format_id"]}+ba/b'
             total = size_of(f) + audio_size
         else:
             fmt, total = f'{f["format_id"]}/b', size_of(f)
