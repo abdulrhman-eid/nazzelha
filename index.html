@@ -1,0 +1,485 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#F4F6FB">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>نزّلها — حمّل فيديو من لينك</title>
+<style>
+  :root{
+    --bg:#F4F6FB; --card:#FFFFFF; --ink:#0F1218; --muted:#6C7484; --line:#E6E9F2;
+    --accent:#2F6BFF; --accent-soft:#EDF2FF; --ok:#0E9F6E; --ok-soft:#E7F7F1;
+    --err:#E5484D; --err-soft:#FDECEC;
+    --r-lg:22px; --r-md:16px;
+    --shadow:0 1px 2px rgba(16,24,40,.04), 0 10px 28px rgba(16,24,40,.06);
+  }
+  *{box-sizing:border-box; -webkit-tap-highlight-color:transparent}
+  html,body{margin:0;padding:0}
+  body{
+    background:var(--bg); color:var(--ink); min-height:100dvh;
+    display:flex; flex-direction:column;
+    font-family:-apple-system,BlinkMacSystemFont,"SF Arabic","Segoe UI",Tahoma,"Noto Sans Arabic",system-ui,sans-serif;
+    font-size:16px; line-height:1.5;
+    padding:calc(16px + env(safe-area-inset-top)) 16px calc(14px + env(safe-area-inset-bottom));
+    max-width:520px; margin:0 auto; -webkit-font-smoothing:antialiased;
+  }
+  main{flex:1; display:flex; flex-direction:column}
+  .stack{margin-block:auto; width:100%}
+  .num{font-variant-numeric:tabular-nums}
+
+  /* header */
+  header{display:flex; align-items:center; gap:12px; margin:2px 2px 16px}
+  .mark{width:42px;height:42px;border-radius:14px;background:var(--accent);display:grid;place-items:center;
+    box-shadow:0 6px 16px rgba(47,107,255,.28); flex:0 0 auto}
+  .mark svg{width:21px;height:21px;display:block}
+  h1{font-size:19px; font-weight:700; margin:0; letter-spacing:-.2px; line-height:1.25}
+  .sub{font-size:12.5px; color:var(--muted); margin-top:2px}
+
+  /* platform pills */
+  .platforms{display:flex; gap:6px; flex-wrap:wrap; margin:0 2px 14px}
+  .pill{font-size:12px; color:var(--muted); background:#fff; border:1px solid var(--line);
+    padding:5px 11px; border-radius:999px; transition:.18s}
+  .pill.on{color:var(--accent); border-color:#C9D8FF; background:var(--accent-soft); font-weight:600}
+
+  /* cards */
+  .card{background:var(--card); border-radius:var(--r-lg); box-shadow:var(--shadow); padding:16px; margin-bottom:12px}
+  .card.tight{padding:0; overflow:hidden}
+  .card:last-child{margin-bottom:0}
+
+  /* input */
+  .field{display:flex; align-items:center; gap:8px; background:#F7F8FC; border:1.5px solid transparent;
+    border-radius:var(--r-md); padding:4px 4px 4px 12px; transition:.18s}
+  .field:focus-within{border-color:#B9CDFF; background:#fff; box-shadow:0 0 0 4px rgba(47,107,255,.09)}
+  .field input{border:0; background:transparent; outline:0; font:inherit; font-size:15px; padding:12px 4px;
+    flex:1; min-width:0; color:var(--ink)}
+  .field input::placeholder{color:#A6ADBC}
+  .paste{border:0; background:#fff; color:var(--accent); font:inherit; font-size:13px; font-weight:600;
+    padding:9px 14px; border-radius:11px; box-shadow:0 1px 2px rgba(16,24,40,.08); cursor:pointer; flex:0 0 auto}
+  .paste:active{transform:scale(.96)}
+  .btn{display:block; width:100%; border:0; border-radius:var(--r-md); font:inherit; font-size:16px;
+    font-weight:600; padding:15px; cursor:pointer; transition:transform .12s, background .18s}
+  .btn:active{transform:scale(.985)}
+  .btn-primary{background:var(--accent); color:#fff; margin-top:12px; box-shadow:0 6px 18px rgba(47,107,255,.22)}
+  .btn-primary[disabled]{background:#C8D2E8; box-shadow:none}
+  .btn-ghost{background:#F2F4FA; color:var(--ink)}
+  .btn-ghost:hover{background:#EBEEF7}
+  .hint{font-size:12.5px; color:var(--muted); text-align:center; margin:9px 4px 0}
+
+  /* compact url chip */
+  .urlchip{display:flex; align-items:center; gap:10px; background:#F7F8FC; border-radius:14px; padding:12px 14px}
+  .urlchip .u{flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+    font-size:12.5px; color:var(--muted)}
+  .link{border:0; background:transparent; color:var(--accent); font:inherit; font-size:13px; font-weight:600;
+    cursor:pointer; padding:2px; flex:0 0 auto}
+
+  /* result */
+  .thumb{width:100%; aspect-ratio:16/9; object-fit:cover; object-position:center; display:block; background:#EAEDF5}
+  .meta{padding:14px 16px 15px}
+  .meta h2{font-size:15px; font-weight:600; margin:0 0 5px; line-height:1.45;
+    display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden}
+  .meta .row{font-size:12.5px; color:var(--muted); display:flex; gap:7px; align-items:center}
+  .dot{width:3px;height:3px;border-radius:50%;background:#C3C9D6}
+
+  /* quality */
+  .qhead{font-size:13px; font-weight:600; color:var(--muted); margin:0 4px 9px}
+  .qlist{display:flex; flex-direction:column; gap:8px}
+  .q{display:flex; align-items:center; gap:12px; padding:13px 14px; border:1.5px solid var(--line);
+    border-radius:var(--r-md); background:#fff; cursor:pointer; transition:.15s}
+  .q:active{transform:scale(.99)}
+  .q.sel{border-color:var(--accent); background:var(--accent-soft)}
+  .radio{width:20px;height:20px;border-radius:50%;border:2px solid #D3D8E4;flex:0 0 auto;position:relative}
+  .q.sel .radio{border-color:var(--accent)}
+  .q.sel .radio:after{content:"";position:absolute;inset:3px;border-radius:50%;background:var(--accent)}
+  .q .lab{font-weight:600; font-size:15px; line-height:1.3}
+  .q .det{font-size:12.5px; color:var(--muted); margin-top:1px}
+  .q .tag{margin-inline-start:auto; font-size:11px; font-weight:700; color:var(--ok); background:var(--ok-soft);
+    padding:3px 9px; border-radius:999px; white-space:nowrap}
+
+  /* progress */
+  .bar{height:9px; border-radius:999px; background:#E9EDF6; overflow:hidden; margin:15px 0 9px}
+  .bar i{display:block; height:100%; width:0; border-radius:999px;
+    background:linear-gradient(270deg,#2F6BFF,#6C9BFF); transition:width .45s ease}
+  .prow{display:flex; justify-content:space-between; font-size:12.5px; color:var(--muted)}
+  .prow b{color:var(--ink); font-weight:600}
+
+  /* states */
+  .state{display:flex; align-items:center; gap:12px}
+  .badge{width:44px;height:44px;border-radius:15px;display:grid;place-items:center;flex:0 0 auto}
+  .badge.ok{background:var(--ok-soft)} .badge.err{background:var(--err-soft)}
+  .badge.load{background:var(--accent-soft)}
+  .state h3{margin:0; font-size:15.5px}
+  .state p{margin:3px 0 0; font-size:13px; color:var(--muted); line-height:1.45}
+  .state > div:last-child{min-width:0; flex:1}
+  .fname{display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:100%}
+  .fsize{display:block; font-size:12.5px; color:#98A0B0; margin-top:1px}
+  details{margin-top:12px; font-size:12px; color:var(--muted)}
+  details summary{cursor:pointer; color:var(--muted)}
+  details pre{white-space:pre-wrap; word-break:break-all; background:#F7F8FC; padding:10px;
+    border-radius:10px; margin:8px 0 0; font-size:11px; direction:ltr; text-align:left}
+
+  .wake{display:flex; gap:10px; align-items:center; background:#FFF7E3; color:#7A5300;
+    border:1px solid #F3E2B8; border-radius:14px; padding:11px 14px; font-size:12.5px; margin:0 2px 12px; line-height:1.4}
+  .wake .spinner{border-color:#EBD9A9; border-top-color:#B98A16; width:15px; height:15px}
+  .hidden{display:none !important}
+  .spinner{width:19px;height:19px;border:2px solid #C9D8FF;border-top-color:var(--accent);border-radius:50%;
+    animation:spin .8s linear infinite; display:inline-block; vertical-align:-4px}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .toast{position:fixed; left:50%; bottom:calc(24px + env(safe-area-inset-bottom)); transform:translate(-50%,20px);
+    background:#12141A; color:#fff; font-size:13px; padding:11px 18px; border-radius:12px; opacity:0;
+    transition:.25s; pointer-events:none; z-index:9; max-width:86vw; text-align:center}
+  .toast.show{opacity:1; transform:translate(-50%,0)}
+  footer{text-align:center; font-size:11.5px; color:#A6ADBC; margin-top:14px}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="mark">
+    <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 3.5v11"/><path d="M7.5 11l4.5 4.5 4.5-4.5"/><path d="M4.5 19.5h15"/>
+    </svg>
+  </div>
+  <div>
+    <h1>نزّلها</h1>
+    <div class="sub">الصق لينك الفيديو وحمّله بجودته</div>
+  </div>
+</header>
+
+<main>
+<div class="stack">
+
+  <div class="wake hidden" id="wake">
+    <span class="spinner"></span>
+    <span id="wakeMsg">الموقع كان نايم وبيصحى دلوقتي… ممكن ياخد لحد دقيقة</span>
+  </div>
+
+  <div class="platforms" id="platforms">
+    <span class="pill" data-p="يوتيوب">يوتيوب</span>
+    <span class="pill" data-p="إنستجرام">إنستجرام</span>
+    <span class="pill" data-p="تيك توك">تيك توك</span>
+    <span class="pill" data-p="فيسبوك">فيسبوك</span>
+    <span class="pill" data-p="X">X</span>
+  </div>
+
+  <section class="card" id="inputCard">
+    <div class="field" id="field">
+      <input id="url" type="url" inputmode="url" dir="ltr" autocomplete="off" autocapitalize="off"
+             spellcheck="false" placeholder="https://…">
+      <button class="paste" id="pasteBtn" type="button">لصق</button>
+    </div>
+    <button class="btn btn-primary" id="fetchBtn" disabled>هات الجودة</button>
+    <p class="hint" id="hint">بيشتغل مع اللينكات العامة بس</p>
+    <div class="urlchip hidden" id="urlChip">
+      <span class="u" id="urlText" dir="ltr"></span>
+      <button class="link" id="changeBtn" type="button">غيّر</button>
+    </div>
+  </section>
+
+  <section class="card tight hidden" id="resultCard">
+    <img class="thumb" id="thumb" alt="">
+    <div class="meta">
+      <h2 id="title">—</h2>
+      <div class="row">
+        <span id="platform">—</span>
+        <span class="dot" id="dot"></span>
+        <span id="duration" class="num">—</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="card hidden" id="qualityCard">
+    <p class="qhead">اختار الجودة</p>
+    <div class="qlist" id="qlist"></div>
+  </section>
+
+  <section class="card hidden" id="progressCard">
+    <div class="state">
+      <div class="badge load"><span class="spinner"></span></div>
+      <div>
+        <h3 id="ptitle">بيحمّل…</h3>
+        <p id="pstage">بنجهّز الملف</p>
+      </div>
+    </div>
+    <div class="bar"><i id="bar"></i></div>
+    <div class="prow"><b class="num" id="ppct">0%</b><span class="num" id="pspeed">—</span></div>
+  </section>
+
+  <section class="card hidden" id="doneCard">
+    <div class="state">
+      <div class="badge ok">
+        <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="#0E9F6E" stroke-width="2.4"
+             stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
+      </div>
+      <div>
+        <h3>الملف جاهز</h3>
+        <p id="doneMeta"></p>
+      </div>
+    </div>
+    <a class="btn btn-primary" id="saveBtn" href="#" style="text-align:center;text-decoration:none">احفظ الفيديو</a>
+    <button class="btn btn-ghost" id="againBtn" style="margin-top:9px">فيديو تاني</button>
+  </section>
+
+  <section class="card hidden" id="errorCard">
+    <div class="state">
+      <div class="badge err">
+        <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="#E5484D" stroke-width="2.2"
+             stroke-linecap="round"><path d="M12 8v5"/><circle cx="12" cy="16.6" r=".7" fill="#E5484D"/></svg>
+      </div>
+      <div>
+        <h3>مش عارف أجيبه</h3>
+        <p id="errMsg">—</p>
+      </div>
+    </div>
+    <details id="errDetails" class="hidden"><summary>التفاصيل</summary><pre id="errRaw"></pre></details>
+    <button class="btn btn-ghost" id="retryBtn" style="margin-top:14px">جرّب تاني</button>
+  </section>
+
+</div>
+</main>
+
+<footer>يوتيوب · إنستجرام · تيك توك · فيسبوك · X</footer>
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const el = {
+  url: $('#url'), paste: $('#pasteBtn'), fetch: $('#fetchBtn'), hint: $('#hint'),
+  field: $('#field'), urlChip: $('#urlChip'), urlText: $('#urlText'), change: $('#changeBtn'),
+  result: $('#resultCard'), thumb: $('#thumb'), title: $('#title'), platform: $('#platform'),
+  dot: $('#dot'), duration: $('#duration'),
+  quality: $('#qualityCard'), qlist: $('#qlist'),
+  progress: $('#progressCard'), bar: $('#bar'), ppct: $('#ppct'), pspeed: $('#pspeed'),
+  pstage: $('#pstage'), ptitle: $('#ptitle'),
+  done: $('#doneCard'), doneMeta: $('#doneMeta'), save: $('#saveBtn'), again: $('#againBtn'),
+  error: $('#errorCard'), errMsg: $('#errMsg'), errRaw: $('#errRaw'), errDetails: $('#errDetails'),
+  retry: $('#retryBtn'), platforms: $('#platforms'), toast: $('#toast'),
+  wake: $('#wake'), wakeMsg: $('#wakeMsg'),
+};
+let state = { url: '', preset: null, fmt: null, title: '', poll: null, job: null };
+let ready = false;
+const CARDS = () => [el.result, el.quality, el.progress, el.done, el.error];
+
+function show(...cards){ CARDS().forEach(c => c.classList.add('hidden'));
+  cards.filter(Boolean).forEach(c => c.classList.remove('hidden')); }
+function toast(msg){ el.toast.textContent = msg; el.toast.classList.add('show');
+  clearTimeout(toast._t); toast._t = setTimeout(() => el.toast.classList.remove('show'), 2400); }
+function dur(s){ if(!s) return ''; s = Math.round(s);
+  return `${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`; }
+function size(n){ if(!n) return ''; const mb = n/1048576;
+  return mb >= 1024 ? (mb/1024).toFixed(1)+' جيجا' : mb >= 1 ? Math.round(mb)+' ميجا' : Math.max(1,Math.round(mb*1024))+' كيلو'; }
+
+function extractUrl(text){
+  const m = String(text||'').match(/https?:\/\/[^\s"'<>]+/i);
+  return m ? m[0] : '';
+}
+function guessPlatform(u){
+  const s = u.toLowerCase();
+  if(/youtu\.?be/.test(s)) return 'يوتيوب';
+  if(/instagram/.test(s)) return 'إنستجرام';
+  if(/tiktok/.test(s)) return 'تيك توك';
+  if(/facebook|fb\.watch/.test(s)) return 'فيسبوك';
+  if(/x\.com|twitter/.test(s)) return 'X';
+  return '';
+}
+function syncInput(){
+  const u = extractUrl(el.url.value) || el.url.value.trim();
+  el.fetch.disabled = !ready || !/^https?:\/\/.+\..+/.test(u);
+  const p = guessPlatform(u);
+  el.platforms.querySelectorAll('.pill').forEach(x => x.classList.toggle('on', !!p && x.dataset.p === p));
+}
+function compact(url){
+  el.field.classList.add('hidden');
+  el.fetch.classList.add('hidden');
+  el.hint.classList.add('hidden');
+  el.urlText.textContent = url;
+  el.urlChip.classList.remove('hidden');
+}
+function expand(){
+  el.field.classList.remove('hidden');
+  el.fetch.classList.remove('hidden');
+  el.hint.classList.remove('hidden');
+  el.urlChip.classList.add('hidden');
+}
+
+el.url.addEventListener('input', syncInput);
+el.url.addEventListener('paste', () => setTimeout(syncInput, 30));
+el.url.addEventListener('keydown', e => { if(e.key === 'Enter' && !el.fetch.disabled) doFetch(); });
+el.change.addEventListener('click', () => { expand(); el.url.focus(); el.url.select(); });
+
+el.paste.addEventListener('click', async () => {
+  try{
+    const t = await navigator.clipboard.readText();
+    if(!t){ toast('مفيش حاجة في الكليبورد'); return; }
+    el.url.value = extractUrl(t) || t.trim(); syncInput();
+    if(!el.fetch.disabled) doFetch();
+  }catch(e){
+    el.url.focus();
+    toast('اضغط مطوّل في الخانة واختار «لصق»');
+  }
+});
+
+el.fetch.addEventListener('click', doFetch);
+
+async function doFetch(){
+  const url = extractUrl(el.url.value) || el.url.value.trim();
+  if(!url) return;
+  state.url = url;
+  el.fetch.disabled = true;
+  el.fetch.innerHTML = '<span class="spinner"></span> بجيب التفاصيل…';
+  el.hint.textContent = 'ثانية واحدة';
+  show();
+  try{
+    const r = await fetch('/api/info', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({url})});
+    const d = await r.json();
+    if(!r.ok || d.error) return showError(d.error || 'حصلت مشكلة', d.raw);
+    renderResult(d);
+  }catch(e){
+    showError('مش قادر أوصل للسيرفر. اتأكد إنه شغال وجرّب تاني.', String(e));
+  }finally{
+    el.fetch.disabled = false;
+    el.fetch.textContent = 'هات الجودة';
+    el.hint.textContent = 'بيشتغل مع اللينكات العامة بس';
+  }
+}
+
+function renderResult(d){
+  state.title = d.title;
+  if(d.thumb){ el.thumb.src = d.thumb; el.thumb.style.display = 'block'; }
+  else el.thumb.style.display = 'none';
+  el.title.textContent = d.title || 'فيديو';
+  el.platform.textContent = d.platform || '—';
+  const du = dur(d.duration);
+  el.duration.textContent = du;
+  el.dot.style.display = du ? 'block' : 'none';
+  el.duration.style.display = du ? 'inline' : 'none';
+
+  el.qlist.innerHTML = '';
+  const old = el.quality.querySelector('#dlBtn'); if(old) old.remove();
+  if(!d.presets || !d.presets.length) return showError('مفيش جودات متاحة للفيديو ده.', '');
+
+  d.presets.forEach((p, i) => {
+    const row = document.createElement('div');
+    row.className = 'q' + (i === 0 ? ' sel' : '');
+    row.innerHTML = `<span class="radio"></span>
+      <span><div class="lab">${p.label}</div><div class="det num">${p.sub || ''}</div></span>
+      ${p.tag ? `<span class="tag">${p.tag}</span>` : ''}`;
+    row.addEventListener('click', () => {
+      el.qlist.querySelectorAll('.q').forEach(x => x.classList.remove('sel'));
+      row.classList.add('sel');
+      state.preset = p.key; state.fmt = p.fmt;
+    });
+    el.qlist.appendChild(row);
+    if(i === 0){ state.preset = p.key; state.fmt = p.fmt; }
+  });
+
+  const b = document.createElement('button');
+  b.className = 'btn btn-primary'; b.id = 'dlBtn'; b.textContent = 'حمّل الفيديو';
+  b.addEventListener('click', doDownload);
+  el.quality.appendChild(b);
+
+  compact(state.url);
+  show(el.result, el.quality);
+}
+
+async function doDownload(){
+  const btn = document.getElementById('dlBtn');
+  if(btn){ btn.disabled = true; btn.textContent = 'بيبدأ…'; }
+  el.bar.style.width = '2%'; el.ppct.textContent = '0%'; el.pspeed.textContent = '—';
+  el.pstage.textContent = 'بيبدأ التحميل'; el.ptitle.textContent = 'بيحمّل…';
+  show(el.progress);
+  try{
+    const r = await fetch('/api/download', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({url: state.url, preset: state.preset, fmt: state.fmt, title: state.title})});
+    const d = await r.json();
+    if(!r.ok || d.error) return showError(d.error || 'مش قادر أبدأ التحميل', d.raw);
+    state.job = d.id;
+    pollJob(d.id);
+  }catch(e){
+    showError('الاتصال بالسيرفر قطع.', String(e));
+  }
+}
+
+function pollJob(id){
+  clearInterval(state.poll);
+  state.poll = setInterval(async () => {
+    try{
+      const r = await fetch('/api/job/' + id);
+      const j = await r.json();
+      if(j.status === 'running' || j.status === 'queued'){
+        const p = Math.max(2, Math.min(99, j.percent || 0));
+        el.bar.style.width = p + '%';
+        el.ppct.textContent = Math.round(p) + '%';
+        el.pspeed.textContent = j.speed || '—';
+        el.pstage.textContent = j.stage || 'بيحمّل';
+      } else if(j.status === 'done'){
+        clearInterval(state.poll);
+        el.bar.style.width = '100%'; el.ppct.textContent = '100%';
+        finish(j);
+      } else if(j.status === 'error'){
+        clearInterval(state.poll);
+        showError(j.error || 'التحميل فشل', j.raw);
+      }
+    }catch(e){ /* transient network blip */ }
+  }, 900);
+}
+
+function finish(j){
+  el.doneMeta.textContent = '';
+  const name = document.createElement('span');
+  name.className = 'fname'; name.dir = 'ltr'; name.textContent = j.filename || 'video.mp4';
+  el.doneMeta.appendChild(name);
+  const sz = size(j.size);
+  if(sz){
+    const s2 = document.createElement('span');
+    s2.className = 'fsize'; s2.textContent = sz;
+    el.doneMeta.appendChild(s2);
+  }
+  el.save.href = '/file/' + j.id;
+  el.save.setAttribute('download', j.filename || 'video.mp4');
+  show(el.done);
+}
+
+function showError(msg, raw){
+  clearInterval(state.poll);
+  el.errMsg.textContent = msg || 'حصلت مشكلة';
+  if(raw){ el.errDetails.classList.remove('hidden'); el.errRaw.textContent = raw; }
+  else el.errDetails.classList.add('hidden');
+  compact(state.url);
+  show(el.error);
+}
+
+el.retry.addEventListener('click', () => { if(state.url) doFetch(); });
+el.again.addEventListener('click', () => {
+  state = {url:'', preset:null, fmt:null, title:'', poll:null, job:null};
+  el.url.value = ''; expand(); syncInput(); show(); el.url.focus();
+});
+
+// The free host sleeps when nobody uses it. Keep the shell on the phone and
+// tell him in Arabic that the server is waking, instead of a dead page.
+async function waitForServer(){
+  const t0 = Date.now();
+  while(true){
+    try{
+      const r = await fetch('/health', {cache: 'no-store'});
+      if(r.ok){ ready = true; el.wake.classList.add('hidden'); syncInput(); return; }
+    }catch(e){}
+    if(Date.now() - t0 > 1200) el.wake.classList.remove('hidden');
+    if(Date.now() - t0 > 150000){
+      el.wakeMsg.textContent = 'السيرفر مش راضي يصحى. جرّب تحدّث الصفحة بعد شوية.';
+      return;
+    }
+    await new Promise(r => setTimeout(r, 2000));
+  }
+}
+
+if('serviceWorker' in navigator){
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+}
+
+syncInput();
+waitForServer();
+</script>
+</body>
+</html>

@@ -1,0 +1,448 @@
+#!/usr/bin/env python3
+"""
+نزّلها — paste a video link, download it in its quality.
+
+Single-file server, no dependencies beyond yt-dlp + ffmpeg.
+    python3 app.py            # http://localhost:8000
+Env:
+    PORT=8000        port to listen on
+    PASSWORD=...     optional: require a password before use (for public hosting)
+    KEEP_MINUTES=60  how long downloaded files are kept before cleanup
+"""
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import threading
+import time
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+DL_DIR = os.environ.get("DOWNLOAD_DIR") or os.path.join(BASE, "downloads")
+os.makedirs(DL_DIR, exist_ok=True)
+
+PORT = int(os.environ.get("PORT", "8000"))
+PASSWORD = os.environ.get("PASSWORD", "").strip()
+KEEP_MINUTES = int(os.environ.get("KEEP_MINUTES", "60"))
+COOKIES_FILE = os.environ.get("COOKIES_FILE", "").strip()
+AUTH_COOKIE = "vg_auth"
+AUTH_TOKEN = hashlib.sha256(PASSWORD.encode()).hexdigest()[:32] if PASSWORD else ""
+
+ALLOWED_HOSTS = {
+    "youtube.com", "youtu.be", "instagram.com", "facebook.com", "fb.watch",
+    "tiktok.com", "x.com", "twitter.com", "t.co",
+}
+
+JOBS = {}
+JOBS_LOCK = threading.Lock()
+SLOTS = threading.Semaphore(3)
+
+PLATFORM_NAMES = {
+    "youtube": "يوتيوب", "instagram": "إنستجرام", "facebook": "فيسبوك",
+    "tiktok": "تيك توك", "twitter": "X",
+}
+
+
+# ---------------------------------------------------------------- helpers
+def host_ok(raw_url):
+    try:
+        p = urlparse(raw_url.strip())
+    except Exception:
+        return False, "اللينك مش مفهوم"
+    if p.scheme not in ("http", "https"):
+        return False, "اللينك لازم يبدأ بـ http"
+    host = (p.hostname or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    if host.startswith("m."):
+        host = host[2:]
+    root = ".".join(host.split(".")[-2:]) if host.count(".") >= 1 else host
+    if host in ALLOWED_HOSTS or root in ALLOWED_HOSTS:
+        return True, host
+    return False, "المنصة دي مش مدعومة"
+
+
+ARABIC_ERRORS = [
+    (r"sign in to confirm you.?re not a bot",
+     "يوتيوب رفض الطلب من السيرفر ده لأنه بيحسبه بوت. جرّب من جهازك، أو فعّل كوكيز يوتيوب."),
+    (r"ip address is blocked",
+     "المنصة حاجبة عنوان السيرفر ده. جرّب من جهازك أو من شبكة تانية."),
+    (r"private (video|post|account)|login required|requires authentication|rate.?limit|too many requests|429",
+     "المحتوى ده محتاج تسجيل دخول أو عليه ضغط كبير. اللينكات العامة بس هي اللي بتشتغل."),
+    (r"unsupported url",
+     "اللينك مش مدعوم. اتأكد إنه لينك فيديو من يوتيوب أو إنستجرام أو تيك توك أو فيسبوك أو X."),
+    (r"video unavailable|not available|has been removed|deleted|404",
+     "الفيديو مش موجود أو اتحذف أو محجوب في المنطقة."),
+    (r"requested format is not available",
+     "الجودة دي مش متاحة للفيديو ده. اختار جودة تانية."),
+    (r"timed out|timeout|connection reset|temporary failure|getaddrinfo",
+     "الاتصال بالمنصة قطع. جرّب تاني."),
+]
+
+
+def human_error(raw):
+    low = (raw or "").lower()
+    for pattern, msg in ARABIC_ERRORS:
+        if re.search(pattern, low):
+            return msg
+    return "حصلت مشكلة وأنا بجيب الفيديو. جرّب تاني أو جرّب لينك تاني."
+
+
+def cookie_args():
+    """Optional: a cookies.txt from a logged-in browser, needed for YouTube on a server."""
+    if COOKIES_FILE and os.path.isfile(COOKIES_FILE):
+        return ["--cookies", COOKIES_FILE]
+    return []
+
+
+def run(cmd, timeout=90):
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+
+
+def ytdlp_info(url):
+    cmd = [
+        "yt-dlp", "-J", "--no-playlist", "--no-warnings",
+        "--socket-timeout", "20", "--retries", "2", *cookie_args(), "--", url,
+    ]
+    p = run(cmd, timeout=90)
+    if not p.stdout.strip():
+        raise RuntimeError(p.stderr.strip().splitlines()[-1] if p.stderr.strip() else "no output")
+    data = json.loads(p.stdout)
+    if not data:
+        raise RuntimeError(p.stderr.strip().splitlines()[-1] if p.stderr.strip() else "empty")
+    return data
+
+
+def size_of(fmt):
+    for k in ("filesize", "filesize_approx"):
+        if fmt.get(k):
+            return int(fmt[k])
+    tbr = fmt.get("tbr") or 0
+    dur = fmt.get("duration") or 0
+    if tbr and dur:
+        return int(tbr * 1000 / 8 * dur)
+    return 0
+
+
+def quality_of(f):
+    """Short side of the frame: a 720x1280 vertical is 720p, not 1280p."""
+    h, w = f.get("height") or 0, f.get("width") or 0
+    return min(h, w) if (h and w) else h
+
+
+def build_presets(info):
+    fmts = info.get("formats") or []
+    vids = [f for f in fmts if f.get("vcodec") not in (None, "none") and quality_of(f)]
+    auds = [f for f in fmts if f.get("vcodec") == "none" and f.get("acodec") not in (None, "none")]
+    best_audio = max(auds, key=lambda f: (f.get("abr") or f.get("tbr") or 0), default=None)
+    audio_size = size_of(best_audio) if best_audio else 0
+
+    # one stream per quality, preferring mp4 and the highest bitrate
+    by_q = {}
+    for f in vids:
+        q = quality_of(f)
+        h264 = 1 if str(f.get("vcodec") or "").startswith(("avc", "h264")) else 0
+        score = (h264, f.get("ext") == "mp4", f.get("tbr") or 0, size_of(f))
+        if q not in by_q or score > by_q[q][0]:
+            by_q[q] = (score, f)
+
+    presets = []
+    for i, q in enumerate(sorted(by_q, reverse=True)[:5]):
+        f = by_q[q][1]
+        if f.get("acodec") not in (None, "none"):      # already has sound
+            fmt, total = f["format_id"], size_of(f)
+        elif best_audio:
+            fmt = f'{f["format_id"]}+{best_audio["format_id"]}/{f["format_id"]}/b'
+            total = size_of(f) + audio_size
+        else:
+            fmt, total = f'{f["format_id"]}/b', size_of(f)
+        presets.append({
+            "key": f"q{q}", "label": f"{q}p", "fmt": fmt,
+            "sub": "MP4" + (f" · ~{fmt_size(total)}" if total else ""),
+            "tag": "الأعلى" if i == 0 else "",
+        })
+
+    if not presets:
+        presets.append({"key": "best", "label": "أفضل جودة", "sub": "MP4", "fmt": "bv*+ba/b", "tag": ""})
+
+    if best_audio or info.get("duration"):
+        presets.append({
+            "key": "audio", "label": "صوت بس", "fmt": "ba/b",
+            "sub": "MP3" + (f" · ~{fmt_size(audio_size)}" if audio_size else ""),
+        })
+    return presets
+
+
+def fmt_size(n):
+    if not n:
+        return "—"
+    mb = n / (1024 * 1024)
+    if mb >= 1024:
+        return f"{mb/1024:.1f} جيجا"
+    if mb >= 1:
+        return f"{mb:.0f} ميجا"
+    return f"{max(1, round(mb*1024))} كيلو"
+
+
+FMT_OK = re.compile(r"^[A-Za-z0-9_.\-+/*\[\]=<>]{1,120}$")
+
+
+def clean_format(fmt, key):
+    """The client sends back a selector we built; accept only selector-shaped text."""
+    if fmt and FMT_OK.fullmatch(fmt):
+        return fmt
+    if key == "audio":
+        return "ba/b"
+    return "bv*+ba/b"
+
+
+# ---------------------------------------------------------------- jobs
+def start_job(url, fmt, preset, title):
+    job_id = uuid.uuid4().hex[:12]
+    job_dir = os.path.join(DL_DIR, job_id)
+    os.makedirs(job_dir, exist_ok=True)
+    with JOBS_LOCK:
+        JOBS[job_id] = {
+            "id": job_id, "status": "queued", "percent": 0, "speed": "", "eta": "",
+            "stage": "في الطابور", "file": None, "filename": None, "size": 0,
+            "error": None, "raw": None, "created": time.time(), "dir": job_dir,
+        }
+    t = threading.Thread(target=run_job, args=(job_id, url, fmt, preset, title), daemon=True)
+    t.start()
+    return job_id
+
+
+PROGRESS_RE = re.compile(r"\[download\]\s+([\d.]+)%\s+of\s+~?\s*([\d.]+\s*\w+)\s+at\s+(\S+)\s+ETA\s+(\S+)")
+
+
+def run_job(job_id, url, fmt, preset, title):
+    job = JOBS[job_id]
+    job_dir = job["dir"]
+    acquired = SLOTS.acquire(timeout=120)
+    if not acquired:
+        job.update(status="error", error="فيه تحميلات كتير شغالة دلوقتي. جرّب بعد شوية.", raw="queue timeout")
+        return
+    try:
+        job.update(status="running", stage="بنستقبل الملف")
+        safe = re.sub(r"[^\w\s\-.()]+", "", (title or "video")).strip()[:70] or "video"
+        cmd = [
+            "yt-dlp", "--no-playlist", "--newline", "--no-warnings", "--no-mtime",
+            "--socket-timeout", "20", "--retries", "3",
+            "-o", os.path.join(job_dir, safe + ".%(ext)s"),
+            "-f", fmt,
+        ]
+        if preset == "audio":
+            cmd += ["-x", "--audio-format", "mp3", "--audio-quality", "0"]
+        else:
+            cmd += ["--merge-output-format", "mp4"]
+        cmd += cookie_args() + ["--", url]
+
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, bufsize=1)
+        tail = []
+        for line in proc.stdout:
+            line = line.rstrip()
+            if line:
+                tail.append(line)
+                tail = tail[-40:]
+            m = PROGRESS_RE.search(line)
+            if m:
+                job.update(percent=float(m.group(1)), speed=m.group(3), eta=m.group(4))
+            elif "[Merger]" in line or "[ExtractAudio]" in line:
+                job.update(stage="بيركّب الصوت والصورة", percent=99)
+        proc.wait()
+
+        if proc.returncode != 0:
+            raw = "\n".join(tail[-6:])
+            job.update(status="error", error=human_error(raw), raw=raw)
+            return
+
+        files = [os.path.join(job_dir, f) for f in os.listdir(job_dir)]
+        files = [f for f in files if os.path.isfile(f) and not f.endswith(".part")]
+        if not files:
+            job.update(status="error", error="الملف مجاش. جرّب تاني.", raw="\n".join(tail[-6:]))
+            return
+        out = max(files, key=os.path.getsize)
+        job.update(status="done", percent=100, stage="خلص",
+                   file=out, filename=os.path.basename(out),
+                   size=os.path.getsize(out), speed="", eta="")
+    except subprocess.TimeoutExpired:
+        job.update(status="error", error="التحميل خد وقت أطول من المسموح. جرّب جودة أقل.", raw="timeout")
+    except Exception as e:  # noqa: BLE001
+        job.update(status="error", error="حصلت مشكلة غير متوقعة.", raw=str(e))
+    finally:
+        SLOTS.release()
+
+
+def public_job(job):
+    return {k: job[k] for k in ("id", "status", "percent", "speed", "eta", "stage",
+                                "filename", "size", "error", "raw")}
+
+
+def cleanup_loop():
+    while True:
+        time.sleep(300)
+        cutoff = time.time() - KEEP_MINUTES * 60
+        with JOBS_LOCK:
+            dead = [j for j, v in JOBS.items() if v["created"] < cutoff]
+            for j in dead:
+                shutil.rmtree(JOBS[j]["dir"], ignore_errors=True)
+                JOBS.pop(j, None)
+
+
+# ---------------------------------------------------------------- server
+class Handler(BaseHTTPRequestHandler):
+    server_version = "nazzelha/1.0"
+
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, body, ctype="application/json; charset=utf-8", extra=None):
+        if isinstance(body, (dict, list)):
+            body = json.dumps(body, ensure_ascii=False).encode()
+        elif isinstance(body, str):
+            body = body.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (extra or []):
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def authed(self):
+        if not AUTH_TOKEN:
+            return True
+        cookie = self.headers.get("Cookie", "")
+        return f"{AUTH_COOKIE}={AUTH_TOKEN}" in cookie
+
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        if path == "/health":
+            return self._send(200, {"ok": True})
+        if path == "/login":
+            return self._send(200, LOGIN_HTML, "text/html; charset=utf-8")
+        if not self.authed():
+            return self._send(302, "", extra=[("Location", "/login")])
+        if path in ("/", "/index.html"):
+            with open(os.path.join(BASE, "index.html"), "rb") as f:
+                return self._send(200, f.read(), "text/html; charset=utf-8")
+        if path.startswith("/api/job/"):
+            job_id = path.rsplit("/", 1)[-1]
+            job = JOBS.get(job_id)
+            if not job:
+                return self._send(404, {"error": "التحميل مش موجود"})
+            return self._send(200, public_job(job))
+        if path.startswith("/file/"):
+            return self.serve_file(path.rsplit("/", 1)[-1])
+        return self._send(404, {"error": "not found"})
+
+    def serve_file(self, job_id):
+        job = JOBS.get(job_id)
+        if not job or job["status"] != "done" or not job.get("file"):
+            return self._send(404, {"error": "الملف مش جاهز"})
+        path = job["file"]
+        size = os.path.getsize(path)
+        name = job["filename"]
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(size))
+        self.send_header("Content-Disposition",
+                         "attachment; filename*=UTF-8''" + _q(name))
+        self.end_headers()
+        with open(path, "rb") as f:
+            shutil.copyfileobj(f, self.wfile)
+
+    def do_POST(self):
+        path = self.path.split("?")[0]
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b""
+        try:
+            body = json.loads(raw or b"{}")
+        except Exception:
+            body = {}
+
+        if path == "/login":
+            pw = (body.get("password") or "").strip()
+            if hashlib.sha256(pw.encode()).hexdigest()[:32] == AUTH_TOKEN:
+                return self._send(200, {"ok": True},
+                                  extra=[("Set-Cookie",
+                                          f"{AUTH_COOKIE}={AUTH_TOKEN}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax")])
+            return self._send(401, {"error": "كلمة السر غلط"})
+
+        if not self.authed():
+            return self._send(401, {"error": "unauthorized"})
+
+        if path == "/api/info":
+            url = (body.get("url") or "").strip()
+            ok, why = host_ok(url)
+            if not ok:
+                return self._send(400, {"error": why})
+            try:
+                info = ytdlp_info(url)
+            except Exception as e:  # noqa: BLE001
+                raw = str(e)
+                return self._send(200, {"error": human_error(raw), "raw": raw[-600:]})
+            ext = (info.get("extractor_key") or "").lower()
+            platform = next((v for k, v in PLATFORM_NAMES.items() if k in ext), info.get("extractor_key") or "")
+            return self._send(200, {
+                "title": info.get("title") or "فيديو",
+                "uploader": info.get("uploader") or info.get("channel") or "",
+                "duration": info.get("duration") or 0,
+                "thumb": info.get("thumbnail") or "",
+                "platform": platform,
+                "presets": build_presets(info),
+            })
+
+        if path == "/api/download":
+            url = (body.get("url") or "").strip()
+            preset = str(body.get("preset") or "best")
+            ok, why = host_ok(url)
+            if not ok:
+                return self._send(400, {"error": why})
+            if preset not in ("audio", "best") and not re.fullmatch(r"q\d{3,4}", preset):
+                return self._send(400, {"error": "جودة غير معروفة"})
+            job_id = start_job(url, clean_format(body.get("fmt"), preset), preset,
+                               body.get("title") or "video")
+            return self._send(200, {"id": job_id})
+
+        return self._send(404, {"error": "not found"})
+
+
+def _q(s):
+    from urllib.parse import quote
+    return quote(s, safe="")
+
+
+LOGIN_HTML = """<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>نزّلها</title>
+<style>body{font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif;background:#F5F6FA;
+display:grid;place-items:center;height:100vh;margin:0;color:#12141A}
+form{background:#fff;padding:28px;border-radius:20px;box-shadow:0 8px 30px #0000000d;width:min(340px,86vw)}
+h1{font-size:20px;margin:0 0 18px}input{width:100%;box-sizing:border-box;padding:14px 16px;border:1px solid #E3E6EF;
+border-radius:14px;font-size:16px;margin-bottom:12px}button{width:100%;padding:14px;border:0;border-radius:14px;
+background:#2F6BFF;color:#fff;font-size:16px;font-weight:600}</style>
+<form onsubmit="go(event)"><h1>نزّلها</h1>
+<input id="p" type="password" placeholder="كلمة السر" autocomplete="current-password">
+<button>دخول</button></form>
+<script>async function go(e){e.preventDefault();
+const r=await fetch('/login',{method:'POST',headers:{'Content-Type':'application/json'},
+body:JSON.stringify({password:document.getElementById('p').value})});
+if(r.ok){location.href='/';}else{document.getElementById('p').value='';alert('كلمة السر غلط');}}</script>
+</html>"""
+
+
+def main():
+    threading.Thread(target=cleanup_loop, daemon=True).start()
+    srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    print(f"نزّلها شغالة على http://localhost:{PORT}", flush=True)
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
