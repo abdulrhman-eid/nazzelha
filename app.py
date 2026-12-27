@@ -148,6 +148,17 @@ def size_of(fmt):
     return 0
 
 
+def codec_rank(f):
+    """iPhone-safe first: h264, then unknown (progressive Facebook streams are usually
+    h264), and VP9/AV1 last because iOS will not decode them from a plain file."""
+    vc = str(f.get("vcodec") or "").lower()
+    if vc.startswith(("avc", "h264", "hvc", "hevc", "h265", "bytevc1")):
+        return 2
+    if not vc:
+        return 1
+    return 0
+
+
 def quality_of(f):
     """Short side of the frame: a 720x1280 vertical is 720p, not 1280p."""
     h, w = f.get("height") or 0, f.get("width") or 0
@@ -156,7 +167,7 @@ def quality_of(f):
 
 def build_presets(info):
     fmts = info.get("formats") or []
-    vids = [f for f in fmts if f.get("vcodec") not in (None, "none") and quality_of(f)]
+    vids = [f for f in fmts if f.get("vcodec") != "none" and quality_of(f)]
     auds = [f for f in fmts if f.get("vcodec") == "none" and f.get("acodec") not in (None, "none")]
     best_audio = max(auds, key=lambda f: (f.get("abr") or f.get("tbr") or 0), default=None)
     audio_size = size_of(best_audio) if best_audio else 0
@@ -165,8 +176,7 @@ def build_presets(info):
     by_q = {}
     for f in vids:
         q = quality_of(f)
-        h264 = 1 if str(f.get("vcodec") or "").startswith(("avc", "h264")) else 0
-        score = (h264, f.get("ext") == "mp4", f.get("tbr") or 0, size_of(f))
+        score = (codec_rank(f), f.get("ext") == "mp4", f.get("tbr") or 0, size_of(f))
         if q not in by_q or score > by_q[q][0]:
             by_q[q] = (score, f)
 
@@ -180,9 +190,11 @@ def build_presets(info):
             total = size_of(f) + audio_size
         else:
             fmt, total = f'{f["format_id"]}/b', size_of(f)
+        needs_fix = codec_rank(f) == 0
         presets.append({
             "key": f"q{q}", "label": f"{q}p", "fmt": fmt,
-            "sub": "MP4" + (f" · ~{fmt_size(total)}" if total else ""),
+            "sub": "MP4" + (f" · ~{fmt_size(total)}" if total else "")
+                   + (" · هيتحوّل لـ H.264" if needs_fix else ""),
             "tag": "الأعلى" if i == 0 else "",
         })
 
@@ -195,6 +207,52 @@ def build_presets(info):
             "sub": "MP3" + (f" · ~{fmt_size(audio_size)}" if audio_size else ""),
         })
     return presets
+
+
+def probe_vcodec(path):
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=codec_name", "-of", "default=nw=1:nk=1", path],
+            capture_output=True, text=True, timeout=60)
+        return out.stdout.strip().lower()
+    except Exception:
+        return ""
+
+
+def probe_vtag(path):
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=codec_tag_string", "-of", "default=nw=1:nk=1", path],
+            capture_output=True, text=True, timeout=60)
+        return out.stdout.strip().lower()
+    except Exception:
+        return ""
+
+
+IOS_SAFE = {"h264", "hevc", "avc1"}
+
+
+def remux_hvc1(src, dst):
+    """HEVC tagged hev1 will not play on an iPhone; hvc1 does. Same bytes, new tag."""
+    p = subprocess.run(["ffmpeg", "-y", "-i", src, "-c", "copy", "-tag:v", "hvc1",
+                        "-movflags", "+faststart", dst], capture_output=True, text=True, timeout=600)
+    return p.returncode == 0 and os.path.exists(dst) and os.path.getsize(dst) > 0
+
+
+def transcode_for_ios(src, dst):
+    """VP9/AV1 in an MP4 looks like a file with sound and no picture on an iPhone.
+    Re-encode the video to H.264, keep it at 720p max so a 0.1-CPU host can finish."""
+    cmd = [
+        "ffmpeg", "-y", "-i", src,
+        "-vf", "scale=-2:'min(720,ih)'",
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "26",
+        "-c:a", "aac", "-b:a", "128k",
+        "-movflags", "+faststart", dst,
+    ]
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+    return p.returncode == 0 and os.path.exists(dst) and os.path.getsize(dst) > 0
 
 
 def fmt_size(n):
@@ -287,6 +345,31 @@ def run_job(job_id, url, fmt, preset, title):
             job.update(status="error", error="الملف مجاش. جرّب تاني.", raw="\n".join(tail[-6:]))
             return
         out = max(files, key=os.path.getsize)
+
+        if preset != "audio":
+            codec = probe_vcodec(out)
+            if codec == "hevc" and probe_vtag(out) not in ("hvc1", ""):
+                job.update(stage="بيظبط الملف عشان يشتغل على الآيفون", percent=99)
+                fixed = os.path.join(job_dir, "ios_" + os.path.splitext(os.path.basename(out))[0] + ".mp4")
+                if remux_hvc1(out, fixed):
+                    try:
+                        os.remove(out)
+                    except OSError:
+                        pass
+                    out = fixed
+                codec = probe_vcodec(out)
+            if codec and codec not in IOS_SAFE:
+                job.update(stage="بنحوّل الفيديو عشان يشتغل على الآيفون", percent=99)
+                fixed = os.path.join(job_dir, "ios_" + os.path.splitext(os.path.basename(out))[0] + ".mp4")
+                if transcode_for_ios(out, fixed):
+                    try:
+                        os.remove(out)
+                    except OSError:
+                        pass
+                    out = fixed
+                else:
+                    job.update(stage="التحويل فشل، بسلّم الملف زي ما هو")
+
         job.update(status="done", percent=100, stage="خلص",
                    file=out, filename=os.path.basename(out),
                    size=os.path.getsize(out), speed="", eta="")
@@ -390,7 +473,8 @@ class Handler(BaseHTTPRequestHandler):
         size = os.path.getsize(path)
         name = job["filename"]
         self.send_response(200)
-        self.send_header("Content-Type", "application/octet-stream")
+        ctype = "audio/mpeg" if name.lower().endswith(".mp3") else "video/mp4"
+        self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(size))
         self.send_header("Content-Disposition",
                          "attachment; filename*=UTF-8''" + _q(name))
