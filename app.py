@@ -41,6 +41,26 @@ JOBS = {}
 JOBS_LOCK = threading.Lock()
 SLOTS = threading.Semaphore(3)
 
+# per-IP rate limits: generous for one person, tight enough that one visitor
+# cannot hammer the host's IP until the platforms start blocking it
+RATE = {}
+RATE_LOCK = threading.Lock()
+LIMITS = {"all": (120, 60), "info": (20, 60), "download": (6, 60)}
+
+
+def rate_ok(ip, bucket):
+    limit, window = LIMITS[bucket]
+    now = time.time()
+    with RATE_LOCK:
+        per_ip = RATE.setdefault(ip, {})
+        hits = [t for t in per_ip.get(bucket, []) if now - t < window]
+        if len(hits) >= limit:
+            per_ip[bucket] = hits
+            return False
+        hits.append(now)
+        per_ip[bucket] = hits
+        return True
+
 PLATFORM_NAMES = {
     "youtube": "يوتيوب", "instagram": "إنستجرام", "facebook": "فيسبوك",
     "tiktok": "تيك توك", "twitter": "X",
@@ -287,6 +307,14 @@ def cleanup_loop():
     while True:
         time.sleep(300)
         cutoff = time.time() - KEEP_MINUTES * 60
+        now = time.time()
+        with RATE_LOCK:
+            for ip in list(RATE):
+                fresh = {k: [t for t in v if now - t < 300] for k, v in RATE[ip].items()}
+                if any(fresh.values()):
+                    RATE[ip] = fresh
+                else:
+                    RATE.pop(ip, None)
         with JOBS_LOCK:
             dead = [j for j, v in JOBS.items() if v["created"] < cutoff]
             for j in dead:
@@ -310,10 +338,17 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Robots-Tag", "noindex, nofollow")
         for k, v in (extra or []):
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
+
+    def client_ip(self):
+        fwd = self.headers.get("X-Forwarded-For", "")
+        if fwd:
+            return fwd.split(",")[-1].strip()      # last hop is the proxy's own append
+        return self.client_address[0]
 
     def authed(self):
         if not AUTH_TOKEN:
@@ -325,6 +360,11 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?")[0]
         if path == "/health":
             return self._send(200, {"ok": True})
+        if path == "/robots.txt":
+            return self._send(200, "User-agent: *\nDisallow: /\n", "text/plain; charset=utf-8")
+        if not rate_ok(self.client_ip(), "all"):
+            return self._send(429, {"error": "الطلبات كتير بسرعة. استنى دقيقة وجرّب تاني."},
+                              extra=[("Retry-After", "60")])
         if path == "/login":
             return self._send(200, LOGIN_HTML, "text/html; charset=utf-8")
         if not self.authed():
@@ -378,7 +418,15 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authed():
             return self._send(401, {"error": "unauthorized"})
 
+        ip = self.client_ip()
+        if not rate_ok(ip, "all"):
+            return self._send(429, {"error": "الطلبات كتير بسرعة. استنى دقيقة وجرّب تاني."},
+                              extra=[("Retry-After", "60")])
+
         if path == "/api/info":
+            if not rate_ok(ip, "info"):
+                return self._send(429, {"error": "جربت كتير في وقت قصير. استنى دقيقة وجرّب تاني."},
+                                  extra=[("Retry-After", "60")])
             url = (body.get("url") or "").strip()
             ok, why = host_ok(url)
             if not ok:
@@ -400,6 +448,9 @@ class Handler(BaseHTTPRequestHandler):
             })
 
         if path == "/api/download":
+            if not rate_ok(ip, "download"):
+                return self._send(429, {"error": "عدد التحميلات كتير في وقت قصير. استنى دقيقة وجرّب تاني."},
+                                  extra=[("Retry-After", "60")])
             url = (body.get("url") or "").strip()
             preset = str(body.get("preset") or "best")
             ok, why = host_ok(url)
