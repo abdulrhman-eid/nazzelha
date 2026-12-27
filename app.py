@@ -186,7 +186,8 @@ def build_presets(info):
     by_q = {}
     for f in vids:
         q = quality_of(f)
-        score = (codec_rank(f), f.get("ext") == "mp4", f.get("tbr") or 0, size_of(f))
+        muxed = 1 if str(f.get("acodec")) not in ("none", "None") else 0
+        score = (muxed, codec_rank(f), f.get("ext") == "mp4", f.get("tbr") or 0, size_of(f))
         if q not in by_q or score > by_q[q][0]:
             by_q[q] = (score, f)
 
@@ -210,6 +211,17 @@ def build_presets(info):
             "sub": "MP4" + (f" · ~{fmt_size(total)}" if total else "")
                    + (" · هيتحوّل لـ H.264" if needs_fix else ""),
             "tag": "الأعلى" if i == 0 else "",
+        })
+
+    muxed_flat = [f for f in fmts
+                  if str(f.get("acodec")) not in ("none", "None")
+                  and str(f.get("vcodec")) not in ("none", "None")
+                  and not f.get("height")]
+    if muxed_flat and not presets:
+        best_mux = max(muxed_flat, key=lambda f: (codec_rank(f), f.get("tbr") or 0, size_of(f)))
+        presets.insert(0, {
+            "key": "mux", "label": "أفضل جودة", "fmt": best_mux["format_id"],
+            "sub": "MP4 · صوت وصورة", "tag": "الأعلى",
         })
 
     if not presets:
@@ -255,16 +267,28 @@ def remux_hvc1(src, dst):
     return p.returncode == 0 and os.path.exists(dst) and os.path.getsize(dst) > 0
 
 
+def has_audio(path):
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries",
+             "stream=codec_name", "-of", "default=nw=1:nk=1", path],
+            capture_output=True, text=True, timeout=60)
+        return bool(out.stdout.strip())
+    except Exception:
+        return False
+
+
 def transcode_for_ios(src, dst):
     """VP9/AV1 in an MP4 looks like a file with sound and no picture on an iPhone.
-    Re-encode the video to H.264, keep it at 720p max so a 0.1-CPU host can finish."""
+    Re-encode the video to H.264 and keep the audio track as it is - losing it was a
+    worse bug than the one we were fixing."""
     cmd = [
         "ffmpeg", "-y", "-i", src,
         "-vf", "scale=-2:'min(720,ih)'",
         "-c:v", "libx264", "-preset", "ultrafast", "-crf", "26",
-        "-c:a", "aac", "-b:a", "128k",
-        "-movflags", "+faststart", dst,
     ]
+    cmd += ["-c:a", "copy"] if has_audio(src) else ["-an"]
+    cmd += ["-movflags", "+faststart", dst]
     p = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
     return p.returncode == 0 and os.path.exists(dst) and os.path.getsize(dst) > 0
 
@@ -571,7 +595,7 @@ class Handler(BaseHTTPRequestHandler):
             ok, why = host_ok(url)
             if not ok:
                 return self._send(400, {"error": why})
-            if preset not in ("audio", "best") and not re.fullmatch(r"q\d{3,4}", preset):
+            if preset not in ("audio", "best", "mux") and not re.fullmatch(r"q\d{3,4}", preset):
                 return self._send(400, {"error": "جودة غير معروفة"})
             job_id = start_job(url, clean_format(body.get("fmt"), preset), preset,
                                body.get("title") or "video")
