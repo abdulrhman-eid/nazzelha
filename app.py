@@ -594,6 +594,67 @@ class Handler(BaseHTTPRequestHandler):
                 os.remove(tmp)
             return self._send(200, out)
 
+        if path == "/api/igapi":
+            qs = parse_qs(urlparse(self.path).query)
+            q = qs.get("url", [""])[0]
+            m = re.search(r"/(reel|p|tv)/([A-Za-z0-9_-]+)", q)
+            if not m:
+                return self._send(400, {"error": "no shortcode"})
+            code = m.group(2)
+            out = {"shortcode": code}
+            try:
+                page = "https://www.instagram.com/%s/%s/" % (m.group(1), code)
+                req = urllib.request.Request(page, headers={"User-Agent": BROWSER_UA})
+                html = urllib.request.urlopen(req, timeout=30).read().decode("utf-8", "ignore")
+                ids = re.findall(r'"media_id":"(\d+)"', html) or re.findall(r'"pk":"?(\d{8,})"?', html)
+                out["html_len"] = len(html)
+                out["ids"] = ids[:3]
+                if not ids:
+                    return self._send(200, out)
+                mid = ids[0]
+                api = "https://i.instagram.com/api/v1/media/%s/info/" % mid
+                hdr = {
+                    "User-Agent": "Instagram 275.0.0.27.98 Android (33/13; 420dpi; 1080x2400; "
+                                  "samsung; SM-S911B; dm3q; qcom; en_US; 458229237)",
+                    "X-IG-App-ID": "936619743392459",
+                    "Accept": "*/*",
+                }
+                r2 = urllib.request.Request(api, headers=hdr)
+                body = urllib.request.urlopen(r2, timeout=30).read().decode("utf-8", "ignore")
+                out["api_len"] = len(body)
+                try:
+                    j = json.loads(body)
+                except Exception:
+                    out["api_head"] = body[:300]
+                    return self._send(200, out)
+                items = j.get("items") or []
+                out["items"] = len(items)
+                if items:
+                    it = items[0]
+                    out["keys"] = sorted(k for k in it.keys() if "video" in k or "dash" in k or "audio" in k)
+                    vv = it.get("video_versions") or []
+                    out["video_versions"] = [
+                        {"w": v.get("width"), "h": v.get("height"), "type": v.get("type")} for v in vv[:4]
+                    ]
+                    dash = it.get("video_dash_manifest") or ""
+                    out["dash_len"] = len(dash)
+                    out["dash_audio"] = re.findall(r'contentType="audio"', dash)[:2]
+                    out["dash_mime"] = sorted(set(re.findall(r'mimeType="([^"]+)"', dash)))[:6]
+                    if vv:
+                        tmp = os.path.join(DL_DIR, "api_" + uuid.uuid4().hex[:8] + ".mp4")
+                        try:
+                            req3 = urllib.request.Request(vv[0]["url"], headers={"User-Agent": BROWSER_UA})
+                            with urllib.request.urlopen(req3, timeout=90) as r3, open(tmp, "wb") as fh:
+                                shutil.copyfileobj(r3, fh)
+                            out["progressive_size"] = os.path.getsize(tmp)
+                            out["progressive_probe"] = probe_summary(tmp)
+                        finally:
+                            if os.path.exists(tmp):
+                                os.remove(tmp)
+            except Exception as e:  # noqa: BLE001
+                out["error"] = str(e)[:300]
+            return self._send(200, out)
+
         if path == "/api/embed":
             qs = parse_qs(urlparse(self.path).query)
             q = qs.get("url", [""])[0]
