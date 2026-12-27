@@ -629,6 +629,7 @@ class Handler(BaseHTTPRequestHandler):
                 r2 = urllib.request.Request(api, headers=hdr)
                 body = urllib.request.urlopen(r2, timeout=30).read().decode("utf-8", "ignore")
                 out["api_len"] = len(body)
+                out["api_head"] = body[:300]
                 try:
                     j = json.loads(body)
                 except Exception:
