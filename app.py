@@ -19,7 +19,7 @@ import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+from urllib.parse import urlparse, parse_qs
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 DL_DIR = os.environ.get("DOWNLOAD_DIR") or os.path.join(BASE, "downloads")
@@ -469,6 +469,23 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/", "/index.html"):
             with open(os.path.join(BASE, "index.html"), "rb") as f:
                 return self._send(200, f.read(), "text/html; charset=utf-8")
+        if path == "/api/formats":
+            q = parse_qs(urlparse(self.path).query).get("url", [""])[0]
+            ok, why = host_ok(q)
+            if not ok:
+                return self._send(400, {"error": why})
+            try:
+                info = ytdlp_info(q)
+            except Exception as e:  # noqa: BLE001
+                return self._send(200, {"error": human_error(str(e)), "raw": str(e)[-400:]})
+            rows = [{
+                "id": f.get("format_id"), "ext": f.get("ext"),
+                "vcodec": f.get("vcodec"), "acodec": f.get("acodec"),
+                "w": f.get("width"), "h": f.get("height"),
+                "size": size_of(f), "note": f.get("format_note"),
+            } for f in (info.get("formats") or [])]
+            return self._send(200, {"title": info.get("title"), "formats": rows})
+
         if path.startswith("/api/job/"):
             job_id = path.rsplit("/", 1)[-1]
             job = JOBS.get(job_id)
