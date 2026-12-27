@@ -180,9 +180,9 @@ def size_of(fmt):
 
 
 def real_size(f):
-    """Only a size yt-dlp actually reported. An estimate from bitrate read about
-    twice the real file, and a wrong number next to a download is worse than none."""
-    return int(f.get("filesize") or f.get("filesize_approx") or 0)
+    """Only a size yt-dlp measured. Its bitrate-based guesses ran about twice the
+    real file on TikTok, and a wrong number next to a download is worse than none."""
+    return int(f.get("filesize") or 0)
 
 
 def is_h264(f):
